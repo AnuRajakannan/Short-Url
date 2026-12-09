@@ -1,0 +1,11 @@
+node_modules
+generated
+.env
+.env.*
+!.env.example
+tests
+scripts
+.claude
+.agents
+.windsurf
+*.md

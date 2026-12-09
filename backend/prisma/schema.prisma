@@ -1,0 +1,62 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  urls         Url[]
+  refreshTokens RefreshToken[]
+}
+
+// Refresh tokens (opaque random strings, only their SHA-256 hash is stored, so
+// a leaked database cannot be used to log in). Every login starts a "family";
+// each refresh retires the used token and issues a child in the same family.
+// Presenting an already-used token again means it was stolen: the whole
+// family is revoked.
+model RefreshToken {
+  id              String    @id @default(uuid())
+  tokenHash       String    @unique
+  familyId        String
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt       DateTime
+  familyStartedAt DateTime
+  usedAt          DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model Url {
+  id             String    @id @default(uuid())
+  url            String
+  shortCode      String    @unique
+  accessCount    Int       @default(0)
+  lastAccessedAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  // Nullable: URLs created before accounts existed have no owner. They keep
+  // redirecting; see `npm run claim-legacy` to assign them to a user.
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+}
