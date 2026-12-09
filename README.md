@@ -1,104 +1,96 @@
-# Shortly — URL shortener
+# URL Shortener
 
-Node.js + Express + PostgreSQL (Prisma) API, React + Vite frontend.
+Full-stack URL shortener with user accounts, link management and click stats.
 
-```
-backend/    Express API (accounts, URL management, public redirects)
-frontend/   React SPA
-```
+- **Backend** (`backend/`): Node.js 22+, Express 5, Prisma 7 + PostgreSQL, JWT auth (short-lived access token + rotating refresh-token cookie), rate limiting, Helmet, Zod validation.
+- **Frontend** (`frontend/`): React + Vite + Tailwind.
 
-## Run locally
+## Quick start (local dev)
+
+Requirements: Node >= 22.18, PostgreSQL.
+
+### 1. Backend
 
 ```bash
-# 1. Backend
 cd backend
-cp .env.example .env          # set DATABASE_URL
+cp .env.example .env      # set DATABASE_URL and JWT_ACCESS_SECRET
 npm install
-npm run db:migrate            # create/upgrade tables
-npm run dev                   # http://localhost:3000
-
-# 2. Frontend (new terminal)
-cd frontend
-cp .env.example .env          # VITE_API_BASE_URL=http://localhost:3000
-npm install
-npm run dev                   # http://localhost:5173
+npm run db:generate
+npm run db:migrate
+npm run dev               # http://localhost:3000
 ```
 
-Set `JWT_ACCESS_SECRET` in `backend/.env` (>= 32 random characters, see `.env.example`).
-Open the app and **create an account**: every URL belongs to a user.
-
-### URLs created before accounts existed
-They keep redirecting but belong to nobody. After registering, assign them:
+Generate a JWT secret:
 
 ```bash
-cd backend && npm run claim-legacy -- you@example.com
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 ```
+
+### 2. Frontend
+
+```bash
+cd frontend
+echo 'VITE_API_BASE_URL=http://localhost:3000' > .env
+npm install
+npm run dev               # http://localhost:5173
+```
+
+`FRONTEND_URL` in `backend/.env` must include the frontend origin (`http://localhost:5173`), or CORS / CSRF origin checks reject requests.
+
+## Configuration
+
+All backend settings live in `backend/.env`; see [backend/.env.example](backend/.env.example) for the full list. The server refuses to start if required values are missing or invalid.
+
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | API port (default 3000) |
+| `DATABASE_URL` | PostgreSQL connection string (URL-encode special characters in the password) |
+| `BASE_URL` | Public origin used to build short links |
+| `FRONTEND_URL` | Comma-separated allowed browser origins |
+| `JWT_ACCESS_SECRET` | HS256 secret, 32+ chars |
+| `TRUST_PROXY` | Proxy hops when behind a load balancer |
 
 ## API
 
-### Authentication: JWT access token + rotating refresh token
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| POST | `/auth/register` | no | Create account |
+| POST | `/auth/login` | no | Log in, sets refresh cookie |
+| POST | `/auth/refresh` | cookie | Rotate refresh token, get new access token |
+| POST | `/auth/logout` | cookie | Log out |
+| GET | `/auth/me` | yes | Current user |
+| POST | `/shorten` | yes | Create short URL |
+| GET | `/shorten` | yes | List your URLs |
+| GET | `/shorten/:shortCode` | yes | Get one URL |
+| GET | `/shorten/:shortCode/stats` | yes | Click stats |
+| PUT | `/shorten/:shortCode` | yes | Update URL |
+| DELETE | `/shorten/:shortCode` | yes | Delete URL |
+| GET | `/:shortCode` | no | Redirect to the original URL |
+| GET | `/health`, `/ready` | no | Liveness / readiness |
 
-| Token | Lifetime | Where it lives | Used for |
-|---|---|---|---|
-| **Access token** (JWT, HS256) | 15 min | JSON response body; the SPA keeps it **in memory** and sends `Authorization: Bearer <token>` | every API call except redirects |
-| **Refresh token** (random 256-bit, only its hash is stored) | 7 days idle, 30 days absolute | `httpOnly` cookie, `Path=/auth`, `SameSite=Lax`, `Secure` in production | `POST /auth/refresh` only |
+## Scripts (backend)
 
-- **Rotation:** every refresh retires the used token and issues a new one in the same *family* (one family per login).
-- **Reuse detection:** presenting an already-used token (outside a 10 s grace window for multi-tab races) means it was
-  stolen, so the whole family is revoked and both parties must log in again.
-- **Logout** revokes the family. Access tokens are stateless, so one already issued stays valid until it expires (max 15 min).
-- The SPA refreshes silently: a `401` triggers one `POST /auth/refresh` (shared by parallel requests), then replays the request.
-  On page load it calls `/auth/refresh` to restore the session from the cookie.
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start with nodemon |
+| `npm start` | Start in production mode |
+| `npm test` | Unit tests |
+| `npm run test:integration` | Integration tests (needs `TEST_DATABASE_URL`, DB name must end in `_test`) |
+| `npm run db:migrate` | Create/apply migrations (dev) |
+| `npm run db:deploy` | Apply migrations (production) |
+| `npm run db:studio` | Prisma Studio |
 
-Errors are always `{ "message", "code", "requestId", "errors"? }`.
+## Docker (production-style)
 
-| Method | Path | Auth | Purpose |
-|---|---|---|---|
-| POST | `/auth/register` | – | Create account + log in → `{ user, accessToken, tokenType, expiresIn }` + refresh cookie |
-| POST | `/auth/login` | – | Same response; failed attempts are rate limited |
-| POST | `/auth/refresh` | refresh cookie | Rotate refresh token, get a new access token |
-| POST | `/auth/logout` | refresh cookie | Revoke this login (204) |
-| GET | `/auth/me` | Bearer | Current user |
-| POST | `/shorten` | Bearer | `{ url, shortCode? }` → 201 |
-| GET | `/shorten?page&limit&search` | Bearer | Your URLs, newest first |
-| GET | `/shorten/:shortCode` | Bearer | Details |
-| GET | `/shorten/:shortCode/stats` | Bearer | `accessCount`, `lastAccessedAt`, dates |
-| PUT | `/shorten/:shortCode` | Bearer | `{ url }` |
-| DELETE | `/shorten/:shortCode` | Bearer | 204 |
-| GET | `/:shortCode` | – | 302 redirect, counts the click (not for `HEAD`) |
-| GET | `/health`, `/ready` | – | Liveness / readiness (database ping) |
-
-Someone else's URL always answers 404 (indistinguishable from a missing one).
-Reserved short codes: `shorten`, `auth`, `health`, `ready`.
-
-## Tests
+`docker-compose.yml` runs Postgres, migrations, the API and the static frontend.
 
 ```bash
-cd backend
-npm test                      # unit tests, no database needed
-TEST_DATABASE_URL="postgresql://USER:PASS@localhost:5432/url_shortener_test" \
-  npm run test:integration    # real API + database; wipes that database!
+cp .env.compose.example .env   # edit values
+docker compose up -d --build
 ```
 
-`TEST_DATABASE_URL` must name a database ending in `_test` (the runner refuses anything else).
-CI (`.github/workflows/ci.yml`) runs both plus the frontend lint/build and Docker builds.
+Put a TLS-terminating reverse proxy in front. Production cookies are `Secure`, so HTTPS is required, and the app and API should share a registrable domain.
 
-## Deploy
+## Troubleshooting
 
-1. Provision PostgreSQL. Apply migrations on every release: `npm run db:deploy` (in `backend/`).
-2. Backend environment (see `backend/.env.example`). **Required in production:**
-   `NODE_ENV=production`, `DATABASE_URL`, `JWT_ACCESS_SECRET`, `BASE_URL` (public API origin), `FRONTEND_URL` (app origin),
-   and `TRUST_PROXY=1` when behind a load balancer.
-3. Frontend: build with `VITE_API_BASE_URL=<public API origin>` and serve `dist/` with SPA fallback.
-4. Serve everything over **HTTPS**. The refresh cookie is `Secure` in production. Put the app and API on the
-   same site (e.g. `app.example.com` + `api.example.com`) so the `SameSite=Lax` refresh cookie is sent; for
-   different sites set `COOKIE_SAMESITE=none`.
-5. Probes: liveness `/health`, readiness `/ready`.
-
-`docker-compose.yml` builds the full stack (Postgres, migrations, API, web). Copy
-`.env.compose.example` to `.env`, fill it in, `docker compose up -d --build`, and put a TLS proxy in front.
-
-## Known limits
-- No password reset or email verification (no email service is wired up).
-- No account deletion / password change endpoints.
-- Rate limiting is per process, in memory. Running several API instances needs a shared store (e.g. Redis).
+- **"Cannot reach the server" / `refresh` returns 404 in dev:** another process is probably bound to the same port (commonly 3000). Check with `lsof -nP -i :3000`, then stop it or change `PORT` and `VITE_API_BASE_URL`.
